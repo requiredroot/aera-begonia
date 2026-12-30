@@ -33,14 +33,15 @@ The known image from those runs was 67,108,864 bytes with SHA-256
 
 **Not verified on hardware here.** No physical begonia device was available
 while this repository was prepared, so boot, display, touch, USB, Wi-Fi,
-decryption and flashing behaviour are not claimed as tested. The earlier image
-was also reported to show the AERA UI off-screen / larger than the 1080x2340
-panel. This tree enables AERA adaptive resolution (`AERA_UI_ADAPTIVE_RESOLUTION
-:= 1` with `AERA_SCREEN_H := 2340`, inherited from upstream commit `6cd56c4`),
-and the public AERA `aera-16.0` source branch includes the upstream scaled
-framebuffer ownership fix `ecc59bbb` (2026-11-11) that postdates the earliest
-adaptive begonia builds. A rebuilt image includes both changes; on-device
-confirmation is still pending. See [Testing status](docs/TESTING.md).
+decryption and flashing behaviour are not claimed as tested. An earlier image
+was reported to show the AERA UI off-screen / larger than the 1080x2340 panel.
+The earliest green upstream artifact (`41024972572`, commit `353c726`)
+predates upstream commit `6cd56c4`, which enabled adaptive resolution; this
+tree carries `AERA_UI_ADAPTIVE_RESOLUTION := 1` with `AERA_SCREEN_H := 2340`.
+The public AERA `aera-16.0` branch used by the workflow also contains the
+upstream scaled-framebuffer ownership fix `ecc59bbb` (2026-11-11), so a rebuilt
+image includes both changes. The report has not been reproduced or confirmed
+fixed on hardware here; see [Testing status](docs/TESTING.md).
 
 ## Build with GitHub Actions
 

@@ -13,7 +13,7 @@ booting or hardware behaviour.
 | FBE patch markers | Checked by workflow | Workflow fails if anchors are missing |
 | Package files and SHA-256 | Checked by workflow | `SHA256SUMS` generated before upload/release |
 | Boots to AERA UI | **Not verified on hardware** | Needs physical begonia |
-| UI fits 1080x2340 panel | **Addressed in source, not verified on hardware** | Earlier image was reported off-screen / not fitting. `aera_begonia.mk` enables adaptive resolution (`AERA_UI_ADAPTIVE_RESOLUTION := 1`, `AERA_SCREEN_H := 2340`) and the public AERA `aera-16.0` branch includes upstream fix `ecc59bbb` for scaled framebuffer surface ownership. A rebuilt image contains both; confirm on device. |
+| UI fits 1080x2340 panel | **Addressed in source, not verified on hardware** | An earlier image was reported off-screen / not fitting. The earliest green upstream artifact (`41024972572`, `353c726`) predates adaptive resolution commit `6cd56c4`; this tree enables it (`AERA_UI_ADAPTIVE_RESOLUTION := 1`, `AERA_SCREEN_H := 2340`). The public AERA `aera-16.0` branch also includes upstream fix `ecc59bbb` for scaled framebuffer surface ownership. A rebuilt image contains both; confirm on device. |
 | Touch and side keys | Not verified | Needs physical begonia |
 | ADB / MTP / sideload | Not verified | Needs physical begonia |
 | `/data` decryption (FBE v1) | Not verified | Needs physical begonia with v1 data |
@@ -31,7 +31,9 @@ Test the image without relying on it as the only recovery, if possible.
 1. Verify `sha256sum recovery.img` against the release `SHA256SUMS`.
 2. Flash the recovery image (or signed zip from an existing recovery) and boot
    directly into recovery; check that the AERA UI is fully visible and touch
-   coordinates match the panel.
+   coordinates match the panel. In recovery logs, confirm the engine reports
+   `logical 1440x3120 on physical 1080x2340` and that
+   `minui could not scale the adaptive frame` does not appear.
 3. Check touch, physical keys, brightness/screen timeout, battery/temperature
    and reboot/poweroff actions.
 4. Check ADB, MTP, USB storage/sideload and log capture.
