@@ -59,7 +59,9 @@ The workflow:
 - builds `twrp_begonia-bp2a-eng` with `adbd recoveryimage`;
 - normalizes the output files and writes `SHA256SUMS`;
 - uploads the workflow artifact `aera-begonia-recovery`;
-- optionally uploads the recovery image to GoFile (best effort);
+- optionally uploads the installer ZIP to GoFile (best effort);
+- sends a build-completion Telegram message when `TELEGRAM_BOT_TOKEN` and
+  `TELEGRAM_CHAT_ID` repository secrets are configured (best effort);
 - optionally creates a GitHub Release.
 
 ### Release tags

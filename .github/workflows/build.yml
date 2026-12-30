@@ -683,6 +683,7 @@ jobs:
           SHA=$(sha256sum "release/$IMG_NAME" | cut -d' ' -f1)
           ZIP_SHA=$(sha256sum "release/$ZIP_NAME" | cut -d' ' -f1)
           SIZE=$(stat -c%s "release/$IMG_NAME")
+          ZIP_SIZE=$(stat -c%s "release/$ZIP_NAME")
 
           TAG="$RELEASE_TAG_INPUT"
           if [ -z "$TAG" ]; then
@@ -730,8 +731,10 @@ jobs:
             echo "img_sha256=$SHA"
             echo "zip_sha256=$ZIP_SHA"
             echo "img_size=$SIZE"
+            echo "zip_size=$ZIP_SIZE"
           } >> "$GITHUB_OUTPUT"
           echo "Packaged $IMG_NAME ($SIZE bytes, SHA256 $SHA)"
+          echo "Packaged $ZIP_NAME ($ZIP_SIZE bytes, SHA256 $ZIP_SHA)"
           cat release/SHA256SUMS
 
       - name: Upload recovery image
@@ -747,25 +750,23 @@ jobs:
         if: success()
         continue-on-error: true
         env:
-          IMG_NAME: ${{ steps.package.outputs.img_name }}
-          IMG_SHA: ${{ steps.package.outputs.img_sha256 }}
-          IMG_SIZE: ${{ steps.package.outputs.img_size }}
+          ZIP_NAME: ${{ steps.package.outputs.zip_name }}
+          ZIP_SHA: ${{ steps.package.outputs.zip_sha256 }}
+          ZIP_SIZE: ${{ steps.package.outputs.zip_size }}
         run: |
-          IMG="release/$IMG_NAME"
-          if [ ! -f "$IMG" ]; then
-            echo "::warning::packaged recovery image not found; skipping Gofile upload"
+          ZIP="release/$ZIP_NAME"
+          if [ ! -f "$ZIP" ]; then
+            echo "::warning::packaged installer ZIP not found; skipping Gofile upload"
             exit 0
           fi
-          echo "recovery_sha256=$IMG_SHA" >> "$GITHUB_OUTPUT"
-          echo "recovery_size=$IMG_SIZE" >> "$GITHUB_OUTPUT"
-          echo "$IMG_NAME SHA256: $IMG_SHA ($IMG_SIZE bytes)"
+          echo "$ZIP_NAME SHA256: $ZIP_SHA ($ZIP_SIZE bytes)"
           SRV=$(curl -fsSL https://api.gofile.io/servers | jq -r '.data.servers[0].name // empty')
           if [ -z "$SRV" ]; then
             echo "::warning::Gofile returned no upload server"
             exit 0
           fi
           HTTP=$(curl -sS -o /tmp/gofile.json -w '%{http_code}' \
-            -F "file=@${IMG}" "https://${SRV}.gofile.io/contents/uploadfile" || true)
+            -F "file=@${ZIP}" "https://${SRV}.gofile.io/contents/uploadfile" || true)
           URL=$(jq -r '.data.downloadPage // empty' /tmp/gofile.json 2>/dev/null || true)
           if [ "$HTTP" != "200" ] || [ -z "$URL" ]; then
             echo "::warning::Gofile upload failed (HTTP ${HTTP:-?})"
@@ -773,7 +774,7 @@ jobs:
             exit 0
           fi
           echo "gofile_url=$URL" >> "$GITHUB_OUTPUT"
-          echo "Gofile: $URL ($IMG_NAME)"
+          echo "Gofile: $URL ($ZIP_NAME)"
 
       - name: Notify Telegram on success
         if: success()
@@ -783,16 +784,17 @@ jobs:
           TG_CHAT: ${{ secrets.TELEGRAM_CHAT_ID }}
           TG_CHAT_2: ${{ secrets.TELEGRAM_CHAT_ID_2 }}
           GOFILE_URL: ${{ steps.gofile.outputs.gofile_url }}
-          SHA: ${{ steps.gofile.outputs.recovery_sha256 }}
-          SIZE: ${{ steps.gofile.outputs.recovery_size }}
+          ZIP_SHA: ${{ steps.package.outputs.zip_sha256 }}
+          ZIP_SIZE: ${{ steps.package.outputs.zip_size }}
         run: |
           if [ -z "$TG_TOKEN" ] || [ -z "$TG_CHAT" ]; then
             echo "::warning::TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID is not configured"
             exit 0
           fi
           RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
-          TEXT=$(printf 'AERA begonia build finished\nrecovery.img SHA256: %s\nsize: %s bytes\nGofile: %s\nRun: %s' \
-            "${SHA:-n/a}" "${SIZE:-?}" "${GOFILE_URL:-n/a}" "$RUN_URL")
+          BRANCH="${GITHUB_HEAD_REF:-${GITHUB_REF_NAME}}"
+          TEXT=$(printf 'AERA installer ZIP - begonia (recovery.img + sdcard/AERA tools)\nBranch: %s\nZIP SHA256: %s\nGofile: %s\nRun: %s\nZIP size: %s bytes' \
+            "$BRANCH" "${ZIP_SHA:-n/a}" "${GOFILE_URL:-n/a}" "$RUN_URL" "${ZIP_SIZE:-?}")
           for CHAT in "$TG_CHAT" "$TG_CHAT_2"; do
             [ -z "$CHAT" ] && continue
             curl -sS -o /tmp/tg.json \
