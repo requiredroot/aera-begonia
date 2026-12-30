@@ -37,10 +37,13 @@ the build if any are missing:
 If upstream changes those anchors, update the patch rather than shipping an
 image without the checks.
 
-## Testing still required
+## Hardware status
 
-Encryption/decryption is **not hardware-verified here**. On a physical begonia,
-test at least:
+A user tested the earlier pre-Wi-Fi-fix AERA R1.0 image on a physical begonia
+and reported that `/data` decryption worked; the exact FBE generation (v1 vs
+v2/metadata) was not recorded. Maintainers did not have a physical device, so
+this is a user report rather than a maintainer reproduction. On a physical
+begonia it is still useful to record and test at least:
 
 - FBE v1 data (legacy/current begonia ROM) with PIN, pattern and password;
 - FBE v2 data from a ROM that formats `/data` as v2;

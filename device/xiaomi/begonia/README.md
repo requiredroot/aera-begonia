@@ -41,11 +41,17 @@ also handles disk/memory trimming and output packaging.
   recovery helper files.
 - `fox_begonia.mk` — inherited OrangeFox compatibility settings used by the
   shared bring-up.
-- `recovery/root/` — prebuilt recovery kernel modules/scripts, vendor keymaster
-  blobs, TEE assets, Wi-Fi firmware/tools and recovery fstab.
+- `recovery/root/` — recovery init scripts, vendor keymaster blobs, TEE
+  assets, Wi-Fi firmware/tools/configs, BusyBox and recovery fstab.
+- `recovery/root/init.recovery.wifi.rc` — AERA WLAN services (`wpa_supplicant`,
+  `wmt-launcher`, `wlan-assistant`) triggered by `sys.aera.wlan.up=1`.
+- `recovery/root/system/bin/wifi-ns.sh`, `wifi-start.sh`, `wifi-env.sh` —
+  MediaTek WMT/WLAN bring-up adapted from the OrangeFox begonia stack for
+  AERA's ramdisk paths and `/vendor/etc/wifi/wpa_supplicant.conf`.
+- `recovery/root/init.recovery.usb.rc` — configfs USB setup with explicit
+  `sys.usb.controller "musb-hdrc"` and `sys.usb.config adb` for default USB
+  ADB.
 - `prebuilt/` — prebuilt kernel, DTB and DTBO.
-- `WIFI-BROWSER-TUTORIAL.md` — documentation inherited from the OrangeFox tree
-  for its Wi-Fi dashboard tools.
 
 ## Configuration notes
 
@@ -63,6 +69,20 @@ also handles disk/memory trimming and output packaging.
   AERA `aera-16.0` branch supplies the scaling code, including upstream fix
   `ecc59bbb` for scaled framebuffer surface ownership. Hardware confirmation
   that the UI fits the panel is still pending.
+- **Wi-Fi:** AERA's native WLAN backend triggers the init services with
+  `sys.aera.wlan.up=1`. `wifi-ns.sh` runs each helper in a private mount
+  namespace and gives `/tmp/recovery` and `/tmp/recovery/sockets` to
+  `wifi:wifi` (`1010:1010`) with mode `0770`; both `wpa_supplicant.conf` copies
+  use `ctrl_interface=/tmp/recovery/sockets` and no active
+  `ctrl_interface_group`. This matches AOSP 16 `wpa_supplicant`, which drops to
+  uid 1010 with only `CAP_NET_ADMIN|CAP_NET_RAW` and cannot `lchown()` a
+  root-owned directory or group. The legacy OrangeFox `foxadb`/`foxweb`/
+  `foxwifi` dashboard helpers and `system/etc/foxwifi`/`foxwww` were removed.
+- **Default USB ADB:** `init.recovery.usb.rc` sets
+  `sys.usb.controller "musb-hdrc"` in `early-init` (the bootloader does not
+  export `ro.boot.usbcontroller`) and `sys.usb.config adb`; `system.prop` sets
+  `persist.sys.usb.config=adb`. Wireless ADB remains opt-in and secure via the
+  AERA UI.
 - **Kernel/ramdisk:** The prebuilt kernel only supports gzip ramdisk
   decompression, so the ramdisk must stay gzip-compressed.
 - **AVB:** Test-key AVB signing is configured with rollback index location 1;
@@ -70,10 +90,13 @@ also handles disk/memory trimming and output packaging.
 
 ## Verification status
 
-CI verifies the image builds and the FBE patch markers exist. **No physical
-begonia device was available during this repository's preparation**, so this
-device tree is not claimed to be functionally verified on hardware. Boot,
-display fit, touch, ADB/MTP, Wi-Fi, decryption and flashing need device testing.
+CI statically verifies the WLAN/USB configuration and inspects the packed
+ramdisk; details are in the repository workflow. **No physical begonia device
+was available to the maintainers**, so no maintainer hardware verification is
+claimed. A user reported that `/data` decryption worked on the earlier
+pre-Wi-Fi-fix image (FBE generation not recorded) but Wi-Fi did not work. The
+Wi-Fi and default USB ADB fixes in this tree, plus display fit, touch,
+MTP/sideload and dynamic-partition behaviour, still need device testing.
 
 ## Credits
 

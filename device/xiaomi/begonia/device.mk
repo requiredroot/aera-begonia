@@ -47,14 +47,13 @@ PRODUCT_PACKAGES += \
 
 # Recovery WiFi.
 #
-# The begonia kernel has the MediaTek WMT/WLAN stack built in, but recovery
-# needs the userspace half: wpa_supplicant, wpa_cli, the MediaTek firmware
-# loader and a DHCP client.  The firmware loader, dhcpcd, BusyBox and the
-# dashboard live in recovery/root and are packed into the ramdisk; only
-# wpa_supplicant/wpa_cli are built from source (external/wpa_supplicant_8).
-#
-# CONFIG_CTRL_IFACE_HIDL is disabled for recovery by the builder workflow so
-# wpa_cli can talk to the daemon over the unix control socket.
+# The begonia kernel has the MediaTek WMT/WLAN stack built in. AERA's native
+# WLAN backend drives it through the `sys.aera.wlan.up` init trigger and the
+# `wpa_supplicant`, `wmt-launcher` and `wlan-assistant` services in
+# recovery/root/init.recovery.wifi.rc. The bring-up scripts, firmware,
+# wpa_supplicant.conf and BusyBox live in recovery/root and are packed into
+# the ramdisk; wpa_supplicant/wpa_cli are built from source
+# (external/wpa_supplicant_8). AERA's build system also supplies dhcptool.
 PRODUCT_PACKAGES += \
     wpa_supplicant \
     wpa_cli

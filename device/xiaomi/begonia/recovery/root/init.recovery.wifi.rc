@@ -1,28 +1,47 @@
-# MediaTek WiFi + FoxWeb dashboard for OrangeFox recovery.
+# AERA WLAN stack for Xiaomi Redmi Note 8 Pro (begonia, MT6785).
 #
-# The kernel already contains the whole CONSYS/WMT/WLAN stack.  These two
-# services only bring up the userspace side:
-#   foxwifi - loads WMT firmware, starts wpa_supplicant and keeps it alive
-#   foxweb  - BusyBox httpd serving /system/etc/foxwww on port 8080
-#
-# Both are intentionally tolerant of failure: if WMT cannot load, recovery
-# still boots normally and foxwifi retries every 30 seconds.
+# The prebuilt kernel already contains the MediaTek CONSYS/WMT/WLAN stack.
+# AERA's native Wlan::StartInitSupplicantService() sets sys.aera.wlan.up=1 and
+# waits for init.svc.wpa_supplicant to enter the running state.  The helper
+# services use `namespace mnt` so their private /data tmpfs and system/vendor
+# mount detach never leak into recovery's main mount namespace.
 
-service foxwifi /system/bin/foxwifi daemon
-    class default
+# AERA's Wlan::StartInitSupplicantService() waits on init.svc.wpa_supplicant.
+on property:sys.aera.wlan.up=1
+    start wpa_supplicant
+    setprop sys.aera.wlan.up 0
+
+# Reports "running" immediately while wifi-start.sh brings up WMT and then
+# execs the real wpa_supplicant process.  oneshot makes ctl.stop stop it
+# cleanly without an automatic restart.
+service wpa_supplicant /system/bin/sh /system/bin/wifi-start.sh
+    class late_start
     user root
-    group root system
-    seclabel u:r:recovery:s0
+    group root system radio wifi net_raw net_admin
+    namespace mnt
     disabled
+    oneshot
+    setenv LD_LIBRARY_PATH /system/lib64
+    seclabel u:r:recovery:s0
 
-service foxweb /system/bin/foxweb serve
-    class default
+# Started on demand by wifi-start.sh via `setprop ctl.start wmt-launcher`.
+service wmt-launcher /system/bin/sh /system/bin/wifi-env.sh /system/bin/wmt_launcher -p /vendor/firmware/ -o 1
+    class late_start
     user root
-    group root system
-    seclabel u:r:recovery:s0
+    group root system radio wifi net_raw net_admin
+    namespace mnt
     disabled
+    oneshot
+    setenv LD_LIBRARY_PATH /system/lib64
+    seclabel u:r:recovery:s0
 
-on boot
-    mkdir /tmp/foxwifi 0770 root system
-    start foxwifi
-    start foxweb
+# Started on demand by wifi-start.sh via `setprop ctl.start wlan-assistant`.
+service wlan-assistant /system/bin/sh /system/bin/wifi-env.sh /system/bin/wlan_assistant
+    class late_start
+    user root
+    group root system radio wifi net_raw net_admin
+    namespace mnt
+    disabled
+    oneshot
+    setenv LD_LIBRARY_PATH /system/lib64
+    seclabel u:r:recovery:s0

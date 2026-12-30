@@ -552,6 +552,73 @@ jobs:
           rm -rf "$SRC_DIR/device/xiaomi/begonia"
           cp -a device/xiaomi/begonia "$SRC_DIR/device/xiaomi/begonia"
 
+      - name: Verify AERA WLAN and default USB ADB source
+        run: |
+          set -eu
+          ROOT=device/xiaomi/begonia/recovery/root
+          WIFI_RC="$ROOT/init.recovery.wifi.rc"
+          USB_RC="$ROOT/init.recovery.usb.rc"
+          SYS_PROP=device/xiaomi/begonia/system.prop
+
+          active() { sed -e 's/#.*$//' "$1" | grep -v '^[[:space:]]*$'; }
+
+          # AERA's native Wlan::StartInitSupplicantService() contract.
+          active "$WIFI_RC" | grep -Fq 'on property:sys.aera.wlan.up=1'
+          active "$WIFI_RC" | grep -Fq 'start wpa_supplicant'
+          active "$WIFI_RC" | grep -Fq 'service wpa_supplicant /system/bin/sh /system/bin/wifi-start.sh'
+          active "$WIFI_RC" | grep -Fq 'service wmt-launcher '
+          active "$WIFI_RC" | grep -Fq 'service wlan-assistant '
+          test "$(active "$WIFI_RC" | grep -c 'namespace mnt')" -eq 3
+          ! active "$WIFI_RC" | grep -Fq 'sys.fox.wlan.up'
+
+          # Bring-up scripts must be executable and syntactically valid.
+          for f in wifi-ns.sh wifi-start.sh wifi-env.sh; do
+            p="$ROOT/system/bin/$f"
+            test -x "$p"
+            sh -n "$p"
+          done
+
+          # Prebuilt helpers and firmware required by wifi_verify_ramdisk_files.
+          for f in busybox wmt_loader wmt_launcher wlan_assistant; do
+            test -x "$ROOT/system/bin/$f"
+          done
+          for f in WMT.cfg WMT_SOC.cfg wifi.cfg BT_FW.cfg fm_cust.cfg \
+                   txpowerctrl.cfg soc1_0_patch_mcu_2a_1_hdr.bin \
+                   soc1_0_ram_bt_2a_1_hdr.bin soc1_0_ram_mcu_2a_1_hdr.bin \
+                   soc1_0_ram_wifi_2a_1_hdr.bin WIFI_RAM_CODE_soc1_0_2a_1.bin; do
+            test -s "$ROOT/system/etc/firmware/$f"
+          done
+          test "$(readlink "$ROOT/vendor/firmware")" = "/system/etc/firmware"
+
+          # Shared socket directory contract with AOSP 16 wpa_supplicant.
+          for conf in "$ROOT/system/etc/wifi/wpa_supplicant.conf" \
+                      "$ROOT/vendor/etc/wifi/wpa_supplicant.conf"; do
+            test -s "$conf"
+            active "$conf" | grep -Fxq 'ctrl_interface=/tmp/recovery/sockets'
+            ! active "$conf" | grep -Eq '^[[:space:]]*ctrl_interface_group[[:space:]]*='
+          done
+          grep -Fq '1010:1010' "$ROOT/system/bin/wifi-ns.sh"
+          grep -Fq 'wifi:wifi' "$ROOT/system/bin/wifi-ns.sh"
+
+          # Legacy OrangeFox dashboard helpers must stay removed.
+          ! find "$ROOT" \( -name foxadb -o -name foxweb -o -name foxwifi \) \
+              -print | grep -q .
+          test ! -e "$ROOT/system/etc/foxwifi"
+          test ! -e "$ROOT/system/etc/foxwww"
+          test ! -e device/xiaomi/begonia/WIFI-BROWSER-TUTORIAL.md
+
+          # Default USB ADB: explicit UDC, no dead ro.boot.usbcontroller trigger.
+          active "$USB_RC" | grep -Eq 'setprop[[:space:]]+sys\.usb\.controller[[:space:]]+"?musb-hdrc"?'
+          active "$USB_RC" | grep -Eq 'setprop[[:space:]]+sys\.usb\.config[[:space:]]+adb'
+          ! active "$USB_RC" | grep -Fq 'ro.boot.usbcontroller'
+          active "$ROOT/init.recovery.mt6785.rc" | grep -Fq 'start adbd'
+
+          grep -Fxq 'ro.debuggable=1' "$SYS_PROP"
+          grep -Fxq 'ro.secure=0' "$SYS_PROP"
+          grep -Fxq 'persist.sys.usb.config=adb' "$SYS_PROP"
+
+          echo "AERA WLAN and default USB ADB source checks passed"
+
       - name: Compile
         env:
           USE_CCACHE: ${{ inputs.ccache || 'true' }}
@@ -642,6 +709,222 @@ jobs:
             ps -eo pid,rss,pcpu,comm --sort=-rss 2>/dev/null | head -15 || true
           fi
           exit "$RC"
+
+      - name: Verify packed AERA ramdisk (WLAN, USB ADB, no legacy hooks)
+        if: success()
+        env:
+          OUT: ${{ env.SRC_DIR }}/out/target/product/begonia
+        run: |
+          python3 - <<'PY'
+          import gzip
+          import os
+          import re
+          import stat
+          import sys
+
+          out = os.environ["OUT"]
+          staged = os.path.join(out, "recovery", "root")
+          ramdisk = os.path.join(out, "ramdisk-recovery.img")
+          errors = []
+
+          def check(cond, msg):
+              if not cond:
+                  errors.append(msg)
+              return cond
+
+          def norm(name):
+              while name.startswith("./"):
+                  name = name[2:]
+              return name.lstrip("/")
+
+          def parse_cpio(path):
+              with open(path, "rb") as fh:
+                  raw = fh.read()
+              if raw[:2] == b"\x1f\x8b":
+                  raw = gzip.decompress(raw)
+              entries = {}
+              saw_trailer = False
+              pos = 0
+              while pos + 110 <= len(raw):
+                  hdr = raw[pos:pos + 110]
+                  if hdr[:6] not in (b"070701", b"070702"):
+                      errors.append(f"ramdisk: unsupported cpio magic at offset {pos}: {hdr[:6]!r}")
+                      break
+                  vals = [int(hdr[6 + i * 8:6 + (i + 1) * 8], 16) for i in range(13)]
+                  mode = vals[1]
+                  size = vals[6]
+                  namesize = vals[11]
+                  name = raw[pos + 110:pos + 110 + namesize - 1].decode("utf-8", "replace")
+                  pos += 110 + namesize
+                  pos = (pos + 3) & ~3
+                  data = raw[pos:pos + size]
+                  pos += size
+                  pos = (pos + 3) & ~3
+                  if name == "TRAILER!!!":
+                      saw_trailer = True
+                      break
+                  entries[norm(name)] = (mode, data)
+              check(saw_trailer, "ramdisk: cpio archive has no TRAILER!!! record")
+              return entries
+
+          def active_text(data):
+              return [ln.strip() for ln in data.decode("utf-8", "replace").splitlines()
+                      if ln.strip() and not ln.lstrip().startswith("#")]
+
+          EXEC_FILES = [
+              "system/bin/adbd",
+              "system/bin/busybox",
+              "system/bin/dhcptool",
+              "system/bin/wpa_supplicant",
+              "system/bin/wpa_cli",
+              "system/bin/wmt_loader",
+              "system/bin/wmt_launcher",
+              "system/bin/wlan_assistant",
+              "system/bin/wifi-ns.sh",
+              "system/bin/wifi-start.sh",
+              "system/bin/wifi-env.sh",
+          ]
+          DATA_FILES = [
+              "system/etc/firmware/WMT.cfg",
+              "system/etc/firmware/WMT_SOC.cfg",
+              "system/etc/firmware/wifi.cfg",
+              "system/etc/firmware/BT_FW.cfg",
+              "system/etc/firmware/fm_cust.cfg",
+              "system/etc/firmware/txpowerctrl.cfg",
+              "system/etc/firmware/soc1_0_patch_mcu_2a_1_hdr.bin",
+              "system/etc/firmware/soc1_0_ram_bt_2a_1_hdr.bin",
+              "system/etc/firmware/soc1_0_ram_mcu_2a_1_hdr.bin",
+              "system/etc/firmware/soc1_0_ram_wifi_2a_1_hdr.bin",
+              "system/etc/firmware/WIFI_RAM_CODE_soc1_0_2a_1.bin",
+              "system/etc/wifi/wpa_supplicant.conf",
+              "vendor/etc/wifi/wpa_supplicant.conf",
+          ]
+          LEGACY = [
+              "system/bin/foxadb",
+              "system/bin/foxweb",
+              "system/bin/foxwifi",
+          ]
+
+          # Staged $OUT/recovery/root before packing.
+          check(os.path.isdir(staged), f"staged recovery/root missing: {staged}")
+          if os.path.isdir(staged):
+              for rel in EXEC_FILES:
+                  p = os.path.join(staged, rel)
+                  check(os.path.isfile(p) and os.access(p, os.X_OK),
+                        f"staged: missing/non-executable {rel}")
+              for rel in DATA_FILES:
+                  p = os.path.join(staged, rel)
+                  check(os.path.isfile(p) and os.path.getsize(p) > 0,
+                        f"staged: missing/empty {rel}")
+              for rel in LEGACY:
+                  check(not os.path.exists(os.path.join(staged, rel)),
+                        f"staged: legacy OrangeFox file still present: {rel}")
+              for rel in ("system/etc/foxwifi", "system/etc/foxwww"):
+                  check(not os.path.exists(os.path.join(staged, rel)),
+                        f"staged: legacy OrangeFox directory still present: {rel}")
+              fw = os.path.join(staged, "vendor/firmware")
+              check(os.path.islink(fw) and os.readlink(fw) == "/system/etc/firmware",
+                    "staged: vendor/firmware must link to /system/etc/firmware")
+
+          # Packed ramdisk-recovery.img actually embedded in recovery.img.
+          check(os.path.isfile(ramdisk), f"ramdisk image missing: {ramdisk}")
+          if os.path.isfile(ramdisk):
+              entries = parse_cpio(ramdisk)
+
+              def packed_is_exec(rel):
+                  e = entries.get(rel)
+                  return e is not None and stat.S_ISREG(e[0]) and bool(e[0] & 0o111)
+
+              def packed_data(rel):
+                  e = entries.get(rel)
+                  return e[1] if e is not None and stat.S_ISREG(e[0]) else None
+
+              for rel in EXEC_FILES:
+                  check(packed_is_exec(rel), f"ramdisk: missing/non-executable {rel}")
+              for rel in DATA_FILES:
+                  data = packed_data(rel)
+                  check(data is not None and len(data) > 0,
+                        f"ramdisk: missing/empty {rel}")
+              for rel in LEGACY:
+                  check(rel not in entries, f"ramdisk: legacy OrangeFox file present: {rel}")
+              check(not any(k.startswith("system/etc/foxwifi/") or k.startswith("system/etc/foxwww/")
+                            for k in entries),
+                    "ramdisk: legacy OrangeFox dashboard directory present")
+
+              fw = entries.get("vendor/firmware")
+              check(fw is not None and stat.S_ISLNK(fw[0]) and
+                    fw[1].decode("utf-8", "replace") == "/system/etc/firmware",
+                    "ramdisk: vendor/firmware symlink missing or wrong target")
+
+              props = {}
+              prop_data = packed_data("prop.default")
+              if prop_data is None:
+                  errors.append("ramdisk: prop.default missing")
+              else:
+                  for line in prop_data.decode("utf-8", "replace").splitlines():
+                      line = line.strip()
+                      if not line or line.startswith("#") or "=" not in line:
+                          continue
+                      k, v = line.split("=", 1)
+                      props[k.strip()] = v.strip()
+                  check(props.get("ro.debuggable") == "1",
+                        f"ramdisk prop.default: ro.debuggable={props.get('ro.debuggable')!r}, expected '1'")
+                  check(props.get("ro.secure") == "0",
+                        f"ramdisk prop.default: ro.secure={props.get('ro.secure')!r}, expected '0'")
+                  check(props.get("persist.sys.usb.config") == "adb",
+                        f"ramdisk prop.default: persist.sys.usb.config={props.get('persist.sys.usb.config')!r}, expected 'adb'")
+
+              def packed_lines(rel):
+                  data = packed_data(rel)
+                  return active_text(data) if data is not None else []
+
+              usb = packed_lines("init.recovery.usb.rc")
+              check(any(re.match(r'setprop\s+sys\.usb\.controller\s+"?musb-hdrc"?$', l) for l in usb),
+                    'ramdisk init.recovery.usb.rc: missing setprop sys.usb.controller "musb-hdrc"')
+              check(not any("ro.boot.usbcontroller" in l for l in usb),
+                    "ramdisk init.recovery.usb.rc: stale ro.boot.usbcontroller trigger still active")
+              check(any(re.match(r'setprop\s+sys\.usb\.config\s+adb$', l) for l in usb),
+                    "ramdisk init.recovery.usb.rc: missing setprop sys.usb.config adb")
+
+              wifi = packed_lines("init.recovery.wifi.rc")
+              check("on property:sys.aera.wlan.up=1" in wifi,
+                    "ramdisk init.recovery.wifi.rc: missing sys.aera.wlan.up=1 trigger")
+              check("start wpa_supplicant" in wifi,
+                    "ramdisk init.recovery.wifi.rc: missing start wpa_supplicant")
+              check(any(l.startswith("service wpa_supplicant /system/bin/sh /system/bin/wifi-start.sh") for l in wifi),
+                    "ramdisk init.recovery.wifi.rc: wpa_supplicant service wrapper missing")
+              check(any(l.startswith("service wmt-launcher ") for l in wifi),
+                    "ramdisk init.recovery.wifi.rc: wmt-launcher service missing")
+              check(any(l.startswith("service wlan-assistant ") for l in wifi),
+                    "ramdisk init.recovery.wifi.rc: wlan-assistant service missing")
+              check(sum(1 for l in wifi if l == "namespace mnt") == 3,
+                    "ramdisk init.recovery.wifi.rc: expected namespace mnt on all 3 WLAN services")
+              check(not any("sys.fox.wlan.up" in l for l in wifi),
+                    "ramdisk init.recovery.wifi.rc: stale OrangeFox trigger present")
+
+              mt = packed_lines("init.recovery.mt6785.rc")
+              check("start adbd" in mt,
+                    "ramdisk init.recovery.mt6785.rc: start adbd missing")
+
+              for rel in ("system/etc/wifi/wpa_supplicant.conf",
+                          "vendor/etc/wifi/wpa_supplicant.conf"):
+                  data = packed_data(rel)
+                  if data is None:
+                      continue
+                  lines = active_text(data)
+                  check("ctrl_interface=/tmp/recovery/sockets" in lines,
+                        f"ramdisk {rel}: ctrl_interface is not /tmp/recovery/sockets")
+                  check(not any(re.match(r'ctrl_interface_group\s*=', l) for l in lines),
+                        f"ramdisk {rel}: active ctrl_interface_group must be removed")
+
+          if errors:
+              print("Packed AERA ramdisk verification FAILED:", file=sys.stderr)
+              for err in errors:
+                  print(f"  - {err}", file=sys.stderr)
+              sys.exit(1)
+
+          print("Packed AERA ramdisk verification passed: WLAN stack, socket configs, default USB ADB props and legacy OrangeFox hook removal")
+          PY
 
       - name: ccache stats
         if: always()

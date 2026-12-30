@@ -1,5 +1,8 @@
 ro.secure=0
 ro.debuggable=1
+# Default recovery USB composition: USB ADB on boot (wireless ADB remains
+# opt-in and paired/secure in the AERA UI).
+persist.sys.usb.config=adb
 ro.mediatek.platform=MT6785
 ro.hardware=mt6785
 ro.hardware.kmsetkey=beanpod

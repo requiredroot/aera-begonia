@@ -31,17 +31,23 @@ from the upstream builder:
 The known image from those runs was 67,108,864 bytes with SHA-256
 `15265e2a7e55dd9f4b194a5e022f465c39364fcf3ba7e5aa7846e1ea50aed1fd`.
 
-**Not verified on hardware here.** No physical begonia device was available
-while this repository was prepared, so boot, display, touch, USB, Wi-Fi,
-decryption and flashing behaviour are not claimed as tested. An earlier image
-was reported to show the AERA UI off-screen / larger than the 1080x2340 panel.
-The earliest green upstream artifact (`41024972572`, commit `353c726`)
-predates upstream commit `6cd56c4`, which enabled adaptive resolution; this
-tree carries `AERA_UI_ADAPTIVE_RESOLUTION := 1` with `AERA_SCREEN_H := 2340`.
-The public AERA `aera-16.0` branch used by the workflow also contains the
-upstream scaled-framebuffer ownership fix `ecc59bbb` (2026-11-11), so a rebuilt
-image includes both changes. The report has not been reproduced or confirmed
-fixed on hardware here; see [Testing status](docs/TESTING.md).
+**Hardware status.** No physical begonia device was available to the
+maintainers while this repository was prepared, so CI verifies source and image
+contents only. A user tested an earlier (pre-Wi-Fi-fix) AERA R1.0 build on a
+physical begonia and reported that `/data` decryption worked (the exact FBE
+generation was not recorded) but Wi-Fi did not. The Wi-Fi and default USB ADB
+fixes in this tree have not yet been confirmed on hardware; display fit, touch,
+MTP/sideload and dynamic-partition behaviour are also unconfirmed. See
+[Testing status](docs/TESTING.md).
+
+An earlier image was reported to show the AERA UI off-screen / larger than the
+1080x2340 panel. The earliest green upstream artifact (`41024972572`, commit
+`353c726`) predates upstream commit `6cd56c4`, which enabled adaptive
+resolution; this tree carries `AERA_UI_ADAPTIVE_RESOLUTION := 1` with
+`AERA_SCREEN_H := 2340`. The public AERA `aera-16.0` branch used by the
+workflow also contains the upstream scaled-framebuffer ownership fix
+`ecc59bbb` (2026-11-11), so a rebuilt image includes both changes. The report
+has not been reproduced or confirmed fixed on hardware here.
 
 ## Build with GitHub Actions
 
@@ -56,7 +62,13 @@ The workflow:
 - syncs the AERA Android 16 manifest;
 - patches `system/vold/FsCrypt.cpp` for runtime FBE v1/v2 decryption and fails
   the build if the expected anchors disappear;
+- statically verifies the WLAN service/socket configuration, required WLAN
+  scripts/firmware, default USB ADB markers and removal of the legacy OrangeFox
+  dashboard helpers;
 - builds `twrp_begonia-bp2a-eng` with `adbd recoveryimage`;
+- verifies the staged `$OUT/recovery/root` and the packed
+  `ramdisk-recovery.img` (cpio contents, executable modes, `prop.default`,
+  init rc markers and WLAN configs);
 - normalizes the output files and writes `SHA256SUMS`;
 - uploads the workflow artifact `aera-begonia-recovery`;
 - optionally uploads the installer ZIP to GoFile (best effort);
@@ -99,8 +111,29 @@ so vold:
   needs because init has not created those parents when vold starts.
 
 The build fails if the expected source anchors move upstream, so an image is
-never silently produced without the patch. See
+never silently produced without the patch. A user reported that decryption
+worked on a physical begonia with the earlier pre-Wi-Fi-fix AERA image; the
+exact FBE generation was not recorded. See
 [docs/DECRYPTION.md](docs/DECRYPTION.md) for details.
+
+## Recovery Wi-Fi and default USB ADB
+
+- **Wi-Fi (unverified on new hardware builds):** the AERA native WLAN backend
+  triggers bring-up with `sys.aera.wlan.up=1` and waits for the
+  `wpa_supplicant` service. AERA-adapted bring-up scripts run the MediaTek
+  WMT/WLAN stack in a private mount namespace and create
+  `/tmp/recovery/sockets` owned by `wifi:wifi` (uid/gid `1010`). Both
+  `wpa_supplicant.conf` files point at that directory and omit active
+  `ctrl_interface_group`, because AOSP 16 `wpa_supplicant` runs as uid 1010
+  with only `CAP_NET_ADMIN|CAP_NET_RAW` and aborts if it cannot `lchown()` its
+  control directory. The legacy OrangeFox `foxwifi`/`foxweb`/`foxadb` dashboard
+  helpers and `WIFI-BROWSER-TUTORIAL.md` were removed from the AERA tree.
+- **Default USB ADB (unverified on new hardware builds):** `init.recovery.usb.rc`
+  sets `sys.usb.controller "musb-hdrc"` in `early-init` and `sys.usb.config adb`
+  on boot. The stale `ro.boot.usbcontroller` property trigger was removed
+  because begonia does not export that boot property. `system.prop` also sets
+  `persist.sys.usb.config=adb`. Wireless ADB remains opt-in and uses AERA's
+  secure pairing flow rather than insecure automatic wireless ADB.
 
 ## Device tree notes
 
@@ -114,8 +147,9 @@ never silently produced without the patch. See
   the 1080x2340 panel (`AERA_UI_ADAPTIVE_RESOLUTION := 1`). The public AERA
   branch supplies the scaled framebuffer rendering code, including upstream
   fix `ecc59bbb`.
-- The inherited OrangeFox compatibility settings and recovery Wi-Fi/dashboard
-  files remain in the tree; see `device/xiaomi/begonia/README.md`.
+- The inherited OrangeFox compatibility settings remain in the tree; the
+  legacy OrangeFox dashboard files were removed. See
+  `device/xiaomi/begonia/README.md`.
 
 ## Repository layout
 
