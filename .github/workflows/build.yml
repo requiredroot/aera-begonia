@@ -28,6 +28,10 @@ on:
         type: boolean
         required: false
         default: false
+      release_tag:
+        description: 'Optional release tag when publishing (default: aera-begonia-r<run number>)'
+        required: false
+        default: ''
   push:
     tags:
       - 'v*'
@@ -189,8 +193,6 @@ jobs:
           VOLD="$SRC_DIR/system/vold/FsCrypt.cpp"
           test -f "$VOLD"
           python3 scripts/patch_vold_dynamic_fbe.py "$VOLD"
-          # Fail the build instead of silently shipping an undecryptable image
-          # if upstream moved the anchors.
           grep -q 'FBE: using installed ROM fstab /etc/additional.fstab' "$VOLD"
           grep -q 'FBE: installed /data policy is v' "$VOLD"
           grep -q 'if (retry && s_data_options.version != 1)' "$VOLD"
@@ -655,31 +657,108 @@ jobs:
             ${{ env.SRC_DIR }}/monitor.log
           if-no-files-found: ignore
 
+      - name: Package release files
+        id: package
+        if: success()
+        env:
+          RELEASE_TAG_INPUT: ${{ inputs.release_tag || '' }}
+          MAKEFILE_INPUT: ${{ inputs.makefile || 'twrp_begonia-bp2a-eng' }}
+          BUILD_TARGET_INPUT: ${{ inputs.build_target || 'adbd recoveryimage' }}
+        run: |
+          set -euo pipefail
+          OUT="$SRC_DIR/out/target/product/begonia"
+          IMG_NAME="AERA-R1.0-Beta-Unofficial-begonia.img"
+          ZIP_NAME="AERA-R1.0-Beta-Unofficial-begonia.zip"
+          test -s "$OUT/$IMG_NAME"
+          test -s "$OUT/$ZIP_NAME"
+
+          rm -rf release
+          mkdir -p release
+          cp -f "$OUT/$IMG_NAME" "$OUT/$ZIP_NAME" release/
+          for f in "$IMG_NAME.md5" "$ZIP_NAME.md5"; do
+            if [ -f "$OUT/$f" ]; then cp -f "$OUT/$f" release/; fi
+          done
+
+          (cd release && sha256sum "$IMG_NAME" "$ZIP_NAME" > SHA256SUMS)
+          SHA=$(sha256sum "release/$IMG_NAME" | cut -d' ' -f1)
+          ZIP_SHA=$(sha256sum "release/$ZIP_NAME" | cut -d' ' -f1)
+          SIZE=$(stat -c%s "release/$IMG_NAME")
+
+          TAG="$RELEASE_TAG_INPUT"
+          if [ -z "$TAG" ]; then
+            if [[ "$GITHUB_REF" == refs/tags/v* ]]; then
+              TAG="$GITHUB_REF_NAME"
+            else
+              TAG="aera-begonia-r${GITHUB_RUN_NUMBER}"
+            fi
+          fi
+          if ! git check-ref-format "refs/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::invalid release tag: $TAG"
+            exit 1
+          fi
+
+          RUN_URL="$GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+          RELEASE_NAME="AERA R1.0 Beta Unofficial - begonia - ${TAG}"
+          {
+            echo "# AERA Recovery R1.0 Beta (Unofficial) - Xiaomi Redmi Note 8 Pro (begonia)"
+            echo
+            echo "Unofficial AERA Android 16 recovery build for begonia."
+            echo
+            echo "- Manifest: $MANIFEST_URL @ $MANIFEST_BRANCH"
+            echo "- Lunch target: $MAKEFILE_INPUT"
+            echo "- Build target: $BUILD_TARGET_INPUT"
+            echo "- Builder commit: $GITHUB_SHA"
+            echo "- Workflow run: $RUN_URL"
+            echo
+            echo "## Files"
+            echo "- $IMG_NAME - recovery image, $SIZE bytes"
+            echo "- $ZIP_NAME - signed flashable installer"
+            echo "- SHA256SUMS - SHA-256 of both files"
+            echo
+            echo 'SHA256SUMS:'
+            cat release/SHA256SUMS
+            echo
+            echo "> Unofficial hardware build. No physical-device verification is claimed by CI."
+            echo "> Back up your data and verify the checksums before flashing."
+          } > release/RELEASE_NOTES.md
+
+          {
+            echo "tag=$TAG"
+            echo "release_name=$RELEASE_NAME"
+            echo "img_name=$IMG_NAME"
+            echo "zip_name=$ZIP_NAME"
+            echo "img_sha256=$SHA"
+            echo "zip_sha256=$ZIP_SHA"
+            echo "img_size=$SIZE"
+          } >> "$GITHUB_OUTPUT"
+          echo "Packaged $IMG_NAME ($SIZE bytes, SHA256 $SHA)"
+          cat release/SHA256SUMS
+
       - name: Upload recovery image
         if: success()
         uses: actions/upload-artifact@v4
         with:
           name: aera-begonia-recovery
-          path: |
-            ${{ env.SRC_DIR }}/out/target/product/begonia/*.img
-            ${{ env.SRC_DIR }}/out/target/product/begonia/*.zip
-          if-no-files-found: warn
+          path: release/*
+          if-no-files-found: error
 
       - name: Upload to Gofile
         id: gofile
         if: success()
         continue-on-error: true
+        env:
+          IMG_NAME: ${{ steps.package.outputs.img_name }}
+          IMG_SHA: ${{ steps.package.outputs.img_sha256 }}
+          IMG_SIZE: ${{ steps.package.outputs.img_size }}
         run: |
-          IMG="$SRC_DIR/out/target/product/begonia/recovery.img"
+          IMG="release/$IMG_NAME"
           if [ ! -f "$IMG" ]; then
-            echo "::warning::recovery.img not found; skipping Gofile upload"
+            echo "::warning::packaged recovery image not found; skipping Gofile upload"
             exit 0
           fi
-          SHA=$(sha256sum "$IMG" | cut -d' ' -f1)
-          SIZE=$(stat -c%s "$IMG")
-          echo "recovery_sha256=$SHA" >> "$GITHUB_OUTPUT"
-          echo "recovery_size=$SIZE" >> "$GITHUB_OUTPUT"
-          echo "recovery.img SHA256: $SHA ($SIZE bytes)"
+          echo "recovery_sha256=$IMG_SHA" >> "$GITHUB_OUTPUT"
+          echo "recovery_size=$IMG_SIZE" >> "$GITHUB_OUTPUT"
+          echo "$IMG_NAME SHA256: $IMG_SHA ($IMG_SIZE bytes)"
           SRV=$(curl -fsSL https://api.gofile.io/servers | jq -r '.data.servers[0].name // empty')
           if [ -z "$SRV" ]; then
             echo "::warning::Gofile returned no upload server"
@@ -694,7 +773,7 @@ jobs:
             exit 0
           fi
           echo "gofile_url=$URL" >> "$GITHUB_OUTPUT"
-          echo "Gofile: $URL (recovery.img)"
+          echo "Gofile: $URL ($IMG_NAME)"
 
       - name: Notify Telegram on success
         if: success()
@@ -751,10 +830,16 @@ jobs:
           done
 
       - name: Create GitHub release
-        if: github.event.inputs.publish_release == 'true' || startsWith(github.ref, 'refs/tags/v')
+        if: success() && (inputs.publish_release == true || startsWith(github.ref, 'refs/tags/v'))
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: ${{ steps.package.outputs.tag }}
+          name: ${{ steps.package.outputs.release_name }}
+          target_commitish: ${{ github.sha }}
+          body_path: release/RELEASE_NOTES.md
+          prerelease: true
+          fail_on_unmatched_files: true
           files: |
-            ${{ env.SRC_DIR }}/out/target/product/begonia/*.img
-            ${{ env.SRC_DIR }}/out/target/product/begonia/*.zip
-          generate_release_notes: true
+            release/${{ steps.package.outputs.img_name }}
+            release/${{ steps.package.outputs.zip_name }}
+            release/SHA256SUMS
